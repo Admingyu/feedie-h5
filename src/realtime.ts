@@ -5,10 +5,10 @@ import { ApiError, request } from "./sync";
 /** 同一账号下的一条浏览器连接；设备身份只用于路由，账号由服务端会话确定。 */
 export type CallDevice = { id: string; name: string; busy: boolean };
 /** 来电到通话的界面状态；仅接听完成后才创建音视频 SDK。 */
-export type VideoCall = { id: string; peer: string; phase: "calling" | "incoming" | "connecting" | "active" };
+export type VideoCall = { id: string; peer: string; phase: "calling" | "incoming" | "connecting" | "active"; autoAnswered?: boolean };
 
 /** 管理在线设备、呼叫信令和 RealtimeKit 生命周期；不把参与者令牌写入持久存储。 */
-export function useVideoCalls(userId: string | undefined) {
+export function useVideoCalls(userId: string | undefined, autoAnswer: boolean) {
   const [deviceId] = useState(() => crypto.randomUUID());
   const [deviceName] = useState(() => {
     const agent = navigator.userAgent;
@@ -26,6 +26,9 @@ export function useVideoCalls(userId: string | undefined) {
   const socketRef = useRef<WebSocket | null>(null);
   const callRef = useRef<VideoCall | null>(null);
   const meetingRef = useRef<RealtimeKitClient | null>(null);
+  const autoAnswerRef = useRef(autoAnswer);
+  // 设置变更只影响下一次来电，在线连接和已有通话继续使用当前状态。
+  useEffect(() => { autoAnswerRef.current = autoAnswer; }, [autoAnswer]);
 
   /** 同步 React 状态与异步 SDK 操作读取的引用，避免挂断后迟到的 join 重新开启摄像头。 */
   const updateCall = useCallback((next: VideoCall | null) => { callRef.current = next; setCall(next); }, []);
@@ -48,6 +51,16 @@ export function useVideoCalls(userId: string | undefined) {
     socketRef.current.send(JSON.stringify(message));
     return true;
   }, []);
+
+  /** 手动和自动接听使用同一条信令，服务端确认后才签发媒体凭证。 */
+  const accept = useCallback((automatically = false) => {
+    const current = callRef.current;
+    if (current?.phase !== "incoming") return;
+    setError(""); setNotice("");
+    if (send({ type: "accept", id: current.id })) {
+      updateCall({ ...current, phase: "connecting", autoAnswered: automatically });
+    }
+  }, [send, updateCall]);
 
   useEffect(() => {
     if (!userId) return;
@@ -88,14 +101,21 @@ export function useVideoCalls(userId: string | undefined) {
             const message = JSON.parse(event.data);
             if (message.type === "devices") setDevices(message.devices.filter((device: CallDevice) => device.id !== deviceId));
             if (message.type === "ringing") updateCall({ id: message.id, peer: message.peer, phase: "calling" });
-            if (message.type === "incoming") { setError(""); setNotice(""); updateCall({ id: message.id, peer: message.peer, phase: "incoming" }); }
+            if (message.type === "incoming") {
+              if (callRef.current && callRef.current.id !== "pending") return;
+              setError(""); setNotice("");
+              updateCall({ id: message.id, peer: message.peer, phase: "incoming" });
+              if (autoAnswerRef.current) accept(true);
+            }
             if (message.type === "ended" && callRef.current?.id === message.id) { setNotice(message.reason); stopMeeting(); }
             if (message.type === "error") { setError(message.message); if (callRef.current?.id === "pending") updateCall(null); }
             if (message.type !== "join") return;
             const id = message.id as string;
             joiningId = id;
-            if (callRef.current?.id !== id) return;
-            updateCall({ id, peer: message.peer, phase: "connecting" });
+            const current = callRef.current;
+            if (current?.id !== id) return;
+            const connectingCall: VideoCall = { ...current, peer: message.peer, phase: "connecting" };
+            updateCall(connectingCall);
             const { default: Client } = await import("@cloudflare/realtimekit");
             if (disposed || callRef.current?.id !== id) return;
             // 先初始化无采集客户端，再显式申请媒体，确保权限错误能显示且及时关闭会议。
@@ -129,7 +149,7 @@ export function useVideoCalls(userId: string | undefined) {
             await client.join();
             if (disposed || callRef.current?.id !== id) { client.self.cleanUpTracks(); await client.leave(); return; }
             send({ type: "joined", id });
-            updateCall({ id, peer: message.peer, phase: "active" });
+            updateCall({ ...connectingCall, phase: "active" });
             refresh();
           } catch (cause) {
             if (disposed || joiningId && callRef.current?.id !== joiningId) return;
@@ -171,19 +191,13 @@ export function useVideoCalls(userId: string | undefined) {
       window.removeEventListener("online", resume);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [userId, deviceId, deviceName, retry, send, stopMeeting, updateCall]);
+  }, [userId, deviceId, deviceName, retry, accept, send, stopMeeting, updateCall]);
 
   /** 主叫在收到服务端 call ID 前保持等待，重复点击不会创建多通会议。 */
   const start = (device: CallDevice) => {
     if (callRef.current) return;
     setError(""); setNotice("");
     if (send({ type: "call", target: device.id })) updateCall({ id: "pending", peer: device.name, phase: "calling" });
-  };
-  /** 被叫主动接听；服务端确认后才签发媒体凭证。 */
-  const accept = () => {
-    const current = callRef.current;
-    setError(""); setNotice("");
-    if (current?.phase === "incoming" && send({ type: "accept", id: current.id })) updateCall({ ...current, phase: "connecting" });
   };
   /** 取消、拒绝、挂断共用结束路径，本地媒体释放不依赖网络请求成功。 */
   const end = () => {
