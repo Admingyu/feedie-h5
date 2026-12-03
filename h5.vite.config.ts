@@ -7,6 +7,11 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: "dist/client",
-    rollupOptions: { input: fileURLToPath(new URL("./h5.html", import.meta.url)) },
+    rollupOptions: {
+      input: {
+        h5: fileURLToPath(new URL("./h5.html", import.meta.url)),
+        admin: fileURLToPath(new URL("./admin.html", import.meta.url)),
+      },
+    },
   },
 });

@@ -4,6 +4,7 @@ import type { RTKParticipant, RTKSelf } from "@cloudflare/realtimekit";
 import { createPortal } from "react-dom";
 import { BottomSheet, KeyboardInput, MobileScroll, useKeyboard, useKeyboardInsets, useScreenPortal, useMobileDevice } from "./mobile";
 import { ApiError, request, track, trackChanges, syncData, storeSnapshot, mergeSnapshots, type Snapshot } from "./sync";
+import { useDevicePresence } from "./device-presence";
 import { parseRecords } from "./import-records";
 import { useVideoCalls } from "./realtime";
 import "./prototype.css";
@@ -191,6 +192,7 @@ export function FeedieApp({preview=false,hideKeyboard}: {preview?:boolean;hideKe
   const [prefs,setPrefs]=useState<Prefs>(()=>demo?{...defaults,theme:"dark"}:{...defaults,...getSaved("feedie.prefs",{})});
   const [entries,setEntries]=useState<Entry[]>(seed);
   const [user,setUser]=useState<{id:string;email:string}|null>(null);
+  useDevicePresence(!demo&&!preview,user?.id);
   const [autoAnswer,setAutoAnswer]=useState(()=>!demo&&getSaved<boolean>(autoAnswerKey,false)===true);
   const video=useVideoCalls(demo?undefined:user?.id,autoAnswer);
   const modalCall=Boolean(video.call&&!video.call.autoAnswered);

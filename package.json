@@ -9,6 +9,7 @@
     "test:runtime": "playwright test",
     "test:sites": "node --test tests/sites-worker.test.mjs",
     "test:calls": "node --test tests/worker-calls.test.mjs",
+    "test:admin": "node --test tests/worker-auth.test.mjs tests/worker-maintenance.test.mjs",
     "setup:realtimekit": "node --env-file=.dev.vars scripts/setup-realtimekit.mjs",
     "dev:worker": "wrangler dev --local --ip 127.0.0.1 --port 8787",
     "predev": "node scripts/check-mobile-runtime.mjs",

@@ -1,11 +1,10 @@
 import assetsWorker from './index.js';
+import { admin } from './admin.js';
+import { recordPresence } from './devices.js';
+import { digest, hex, json, random, readToken } from './http.js';
 export { CallRoom } from './calls.js';
 
-// 同源 Cookie 会话使用随机令牌；数据库中只保存令牌摘要。
 const encoder = new TextEncoder();
-const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
-const digest = async value => hex(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
-const random = bytes => hex(crypto.getRandomValues(new Uint8Array(bytes)));
 // 新账号的哈希参数记录在数据库中；未标记的旧格式使用 310000 次迭代。
 const passwordIterations = 100000;
 const passwordHashPrefix = `pbkdf2-sha256$${passwordIterations}$`;
@@ -21,15 +20,23 @@ function equalHash(a, b) {
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
-const json = (body, status = 200, headers = {}) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
+// 登录令牌不可由前端脚本读取，退出时用相同属性使其失效。
 const cookie = (value, maxAge) => `feedie_session=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 // 所有写请求校验 Origin，避免第三方站点借用用户 Cookie 发起操作。
 function sameOrigin(request) { return request.headers.get('Origin') === new URL(request.url).origin; }
-// 根据 Cookie 找到仍然有效的会话。
-async function session(request, db) {
-  const token = request.headers.get('Cookie')?.match(/(?:^|;\s*)feedie_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+// 旧会话可渐进关联设备；同时校验会话关联设备和本次请求携带的设备。
+async function session(request, db, deviceHash) {
+  const token = readToken(request, 'feedie_session');
   if (!token) return null;
-  return db.prepare('SELECT users.id, users.email, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ? AND expires_at > ?').bind(await digest(token), Date.now()).first();
+  return db.prepare(`
+    SELECT users.id, users.email, users.is_admin, users.last_seen_at,
+      sessions.token_hash, sessions.device_id, sessions.expires_at
+    FROM sessions JOIN users ON users.id = sessions.user_id
+    LEFT JOIN devices ON devices.id = sessions.device_id
+    WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.disabled_at IS NULL
+      AND devices.disabled_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM devices WHERE token_hash = ? AND disabled_at IS NOT NULL)
+  `).bind(await digest(token), Date.now(), deviceHash).first();
 }
 // 固定窗口同时限制来源 IP 和账号，减轻注册及密码猜测攻击。
 async function limit(db, key, limitCount) {
@@ -42,12 +49,16 @@ async function api(request, env) {
   const url = new URL(request.url), path = url.pathname, db = env.DB;
   if (!db) return json({ error: '服务尚未配置数据库' }, 503);
   if (request.method !== 'GET' && !sameOrigin(request)) return json({ error: '请求来源不正确' }, 403);
+  const deviceToken = readToken(request, 'feedie_device');
+  const deviceHash = deviceToken ? await digest(deviceToken) : null;
   if (request.method === 'POST' && (path === '/api/register' || path === '/api/login')) {
     let body;
     try { body = await request.json(); } catch { return json({ error: '请求格式错误' }, 400); }
-    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-    const password = body.password;
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = body?.password;
     if (!/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(email) || typeof password !== 'string' || password.length < 8 || password.length > 128) return json({ error: '请输入有效邮箱和 8–128 位密码' }, 400);
+    const device = deviceHash && await db.prepare('SELECT id, disabled_at FROM devices WHERE token_hash = ?').bind(deviceHash).first();
+    if (device?.disabled_at != null) return json({ error: '此浏览器的云端访问已暂停' }, 403);
     const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
     if (!await limit(db, `ip:${ip}`, 50) || !await limit(db, `email:${await digest(email)}`, 10)) return json({ error: '尝试次数过多，请 15 分钟后再试' }, 429);
     let user = await db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
@@ -66,11 +77,24 @@ async function api(request, env) {
       if (!user || !expected || !equalHash(calculated, expected)) return json({ error: '邮箱或密码不正确' }, 401);
     }
     const token = random(32), age = 30 * 86400;
-    await db.prepare('INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)').bind(await digest(token), user.id, Date.now() + age * 1000).run();
+    // 在写入前再次校验状态，避免停用与密码验证并发时产生新会话。
+    const deviceId = device?.id ?? null;
+    const result = await db.prepare(`
+      INSERT INTO sessions (token_hash, user_id, expires_at, device_id)
+      SELECT ?, id, ?, ? FROM users WHERE id = ? AND disabled_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM devices WHERE id = ? AND disabled_at IS NOT NULL)
+    `).bind(await digest(token), Date.now() + age * 1000, deviceId, user.id, deviceId).run();
+    if (!result.meta.changes) return json({ error: '账号或设备的云端访问已暂停' }, 403);
     return json({ id: user.id, email: user.email }, 200, { 'Set-Cookie': cookie(token, age) });
   }
-  const user = await session(request, db);
+  const user = await session(request, db, deviceHash);
+  if (path === '/api/device/presence') {
+    if (request.method !== 'POST') return json({ error: '请求方法不正确' }, 405);
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    return recordPresence(request, db, deviceHash, user, async () => limit(db, `device:${await digest(ip)}`, 90));
+  }
   if (!user) return json({ error: '请先登录' }, 401);
+  if (path.startsWith('/api/admin/')) return admin(request, db, user, url);
   if (path === '/api/session' && request.method === 'GET') return json({ id: user.id, email: user.email });
   if (path === '/api/calls/config' || path === '/api/calls/connect') {
     if (!env.CALL_ROOMS || !env.REALTIMEKIT_ACCOUNT_ID || !env.REALTIMEKIT_APP_ID || !env.REALTIMEKIT_API_TOKEN) return json({ error: '视频通话尚未启用，请先完成服务配置' }, 503);
@@ -80,18 +104,13 @@ async function api(request, env) {
     if (!sameOrigin(request)) return json({ error: '请求来源不正确' }, 403);
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json({ error: '需要实时连接' }, 426);
     const headers = new Headers(request.headers);
-    const token = request.headers.get('Cookie').match(/(?:^|;\s*)feedie_session=([a-f0-9]{64})(?:;|$)/)[1];
-    headers.set('X-Feedie-Session', await digest(token));
+    headers.set('X-Feedie-Session', user.token_hash);
     headers.set('X-Feedie-Expires', String(user.expires_at));
     return env.CALL_ROOMS.get(env.CALL_ROOMS.idFromName(user.id)).fetch(new Request(request, { headers }));
   }
   if (path === '/api/logout' && request.method === 'POST') {
-    const token = request.headers.get('Cookie')?.match(/(?:^|;\s*)feedie_session=([a-f0-9]{64})(?:;|$)/)?.[1];
-    if (token) {
-      const hash = await digest(token);
-      await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run();
-      if (env.CALL_ROOMS) await env.CALL_ROOMS.get(env.CALL_ROOMS.idFromName(user.id)).fetch(new Request('https://calls.internal/logout', { method: 'POST', headers: { 'X-Feedie-Session': hash } }));
-    }
+    await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(user.token_hash).run();
+    if (env.CALL_ROOMS) await env.CALL_ROOMS.get(env.CALL_ROOMS.idFromName(user.id)).fetch(new Request('https://calls.internal/logout', { method: 'POST', headers: { 'X-Feedie-Session': user.token_hash } }));
     return json({ ok: true }, 200, { 'Set-Cookie': cookie('', 0) });
   }
   if (path === '/api/sync' && request.method === 'GET') {

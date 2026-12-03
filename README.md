@@ -69,6 +69,24 @@ pnpm run build:h5
 
 本地调试可先执行 `npx wrangler d1 migrations apply DB --local`，然后运行 `pnpm run build` 和 `npx wrangler dev --local`。本地数据库和线上数据库互不影响。Cloudflare Pages 的纯静态构建无法提供登录和同步 API，需要使用 Worker 部署。
 
+## 管理后台
+
+Worker 部署后打开 `/admin`。如果数据库中还没有管理员，第一个在后台完成登录的账号会自动成为管理员；之后注册的账号默认是普通用户，管理员权限由有 D1 权限的运维人员按账号 ID 授予。该规则先到先得，首次部署后请立即用你的账号打开后台完成认领。应用注册时没有邮箱验证，认领后请勿删除唯一的管理员账号。
+
+如需指定其他账号或恢复管理员权限，可用 SQL：
+
+```sh
+# 本地示例。先迁移，再从本地 D1 查出已核验的账号 ID。
+pnpm exec wrangler d1 migrations apply DB --local
+pnpm exec wrangler d1 execute DB --local --command "SELECT id, email FROM users WHERE email = 'admin@example.test';"
+# 用查询结果替换示例 UUID；操作线上数据库时使用 --remote。
+pnpm exec wrangler d1 execute DB --local --command "UPDATE users SET is_admin = 1 WHERE id = '00000000-0000-0000-0000-000000000000';"
+```
+
+- 概览统计累计注册、近 24 小时活跃账号和设备、近 7 天新增账号。每日注册趋势按中国标准时间统计，支持近 7、30、90 天。
+- 用户和设备列表支持搜索、筛选与分页。暂停会撤销对应会话，恢复后需重新登录。匿名设备暂停期间无法登记活跃或从当前浏览器登录。喂养记录仍可本地使用。
+- 一个设备代表一个浏览器站点 Cookie。清理站点数据或使用其他浏览器会产生新实例。设备首次登录后归入已关联设备，保留最近一次关联的账号。匿名设备与活跃数据从新版 H5 首次上报开始累计，后台只显示平台类别和访问时间等管理数据。
+
 ## 视频通话：Cloudflare RealtimeKit
 
 首页左侧「视频」可以查看并呼叫同账号的其他在线设备。默认手动接听。在「设置 → 视频通话」开启「自动接听视频」后，当前浏览器会自动接听同账号来电，并在当前页面显示通话浮窗。开关只保存在当前浏览器，自动接听仍需要浏览器授予摄像头和麦克风权限。

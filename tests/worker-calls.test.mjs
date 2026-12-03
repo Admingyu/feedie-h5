@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 // 执行示例：node --test tests/worker-calls.test.mjs；外部 RealtimeKit API 由测试隔离替身处理。
 const { Miniflare, Response, convertV4MiniflareOptions } = createRequire(import.meta.resolve('wrangler'))('miniflare');
 const tokens = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)];
+const userIds = [randomUUID(), randomUUID()];
 const apiCalls = [];
 let failParticipants = false;
 let failCloseOnce = false;
@@ -16,7 +17,7 @@ let runtime;
 before(async () => {
   // Miniflare 5 使用统一 Worker 配置，官方转换器接收这里的 Wrangler 风格配置。
   runtime = new Miniflare(convertV4MiniflareOptions({
-    modules: ['api.js', 'index.js', 'calls.js'].map(file => ({ type: 'ESModule', path: `worker/${file}` })), compatibilityDate: '2026-10-01',
+    modules: ['api.js', 'index.js', 'calls.js', 'admin.js', 'devices.js', 'http.js', 'maintenance.js'].map(file => ({ type: 'ESModule', path: `worker/${file}` })), compatibilityDate: '2026-10-01',
     durableObjects: { CALL_ROOMS: { className: 'CallRoom', useSQLite: true } },
     d1Databases: { DB: 'calls-test' },
     bindings: { REALTIMEKIT_ACCOUNT_ID: 'test-account', REALTIMEKIT_APP_ID: 'test-app', REALTIMEKIT_API_TOKEN: 'server-only-secret' },
@@ -40,12 +41,15 @@ before(async () => {
     },
   }));
   const db = await runtime.getD1Database('DB');
-  const migration = await readFile(new URL('../migrations/0001_sync.sql', import.meta.url), 'utf8');
-  await db.exec(migration.split('\n').filter(line => line.trim() && !line.startsWith('--')).join('\n'));
+  for (const name of ['0001_sync.sql', '0002_admin_devices.sql', '0003_admin_audit_activity.sql']) {
+    const migration = await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
+    const statements = migration.split('\n').filter(line => !line.startsWith('--')).join('\n');
+    await db.batch(statements.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  }
   for (const [index, token] of tokens.entries()) {
-    const id = `user-${index === 1 ? 1 : 0}`;
-    if (index < 2) await db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?)').bind(id, `${index}@example.test`, 'salt', 'unused', Date.now()).run();
-    await db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').bind(createHash('sha256').update(token).digest('hex'), id, Date.now() + 86400000).run();
+    const id = userIds[index === 1 ? 1 : 0];
+    if (index < 2) await db.prepare('INSERT INTO users (id, email, salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, `${index}@example.test`, 'salt', 'unused', Date.now()).run();
+    await db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').bind(createHash('sha256').update(token).digest('hex'), id, Date.now() + 86400000).run();
   }
 });
 after(async () => { await runtime?.dispose(); });
@@ -193,4 +197,29 @@ test('logging out revokes only the current session and ends its call', async () 
     assert.equal(session.status, 200);
     assert.equal(b.ws.readyState, 1);
   } finally { if (a.ws.readyState === 1) a.ws.close(); b.ws.close(); }
+});
+
+// 暂停账号后，已经打开的连接也会在下一条信令上被服务端关闭。
+test('pausing an account revokes an already open signaling connection', async () => {
+  const db = await runtime.getD1Database('DB');
+  await db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').bind(userIds[0]).run();
+  const client = await connect(1);
+  try {
+    const response = await runtime.dispatchFetch(`https://feedie.test/api/admin/users/${userIds[1]}`, {
+      method: 'PATCH',
+      headers: { Cookie: `feedie_session=${tokens[2]}`, Origin: 'https://feedie.test' },
+      body: JSON.stringify({ disabled: true }),
+    });
+    assert.equal(response.status, 200);
+    const closed = new Promise(resolve => client.ws.addEventListener('close', resolve, { once: true }));
+    client.ws.send(JSON.stringify({ type: 'heartbeat' }));
+    let timeout;
+    try {
+      const event = await Promise.race([
+        closed,
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('会话未关闭')), 3000); }),
+      ]);
+      assert.equal(event.code, 4001);
+    } finally { clearTimeout(timeout); }
+  } finally { if (client.ws.readyState === 1) client.ws.close(); }
 });

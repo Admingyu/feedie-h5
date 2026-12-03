@@ -13,6 +13,7 @@
 - On the sleep screen, make time since the last feeding the primary information with larger, brighter type. Keep the current clock smaller and muted; landscape places the clock on the left and the feeding interval on the right.
 - Open the standalone H5 edge-to-edge with the dark theme by default; retain saved theme choices and keep protected phone preview chrome intact.
 - Keep the protected phone preview runtime intact. The app also has a standalone responsive H5 entry at `h5.html` and an independent production build using `h5.vite.config.ts`.
+- The `/admin` console records every pause/restore in `admin_audit` (actor, reason, timestamp); overview cards follow the selected 7/30/90-day range, and the active trend is aggregated per UTC+8 day from `device_activity`. Cleanup of old anonymous devices, expired sessions, stale activity and rate-limit rows is manual only (操作日志 → 数据清理); do not add a cron trigger for it. When no account is an administrator, the first account to open the console is promoted when it passes `GET /api/admin/session`; keep that claim atomic and limited to the console so ordinary H5 logins never grant admin.
 
 ## Prototype Instructions
 

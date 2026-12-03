@@ -82,10 +82,13 @@ export class CallRoom {
     return this.ctx.blockConcurrencyWhile(async () => {
       try {
         const device = ws.deserializeAttachment();
-        if (device.expires <= Date.now()) { ws.close(4001, '登录已过期'); return; }
         if (typeof raw !== 'string' || raw.length > 1024) throw new Error('通话消息格式错误');
         const message = JSON.parse(raw);
         if (!message || typeof message !== 'object' || typeof message.type !== 'string') throw new Error('通话消息格式错误');
+        // 心跳和信令都检查会话，管理员撤销后已打开的连接也会关闭并回收通话。
+        const session = await this.env.DB.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?')
+          .bind(device.session, Date.now()).first();
+        if (!session) { ws.close(4001, '登录会话已结束'); return; }
         device.seen = Date.now();
         ws.serializeAttachment(device);
         if (message.type === 'heartbeat') { ws.send(JSON.stringify({ type: 'pong' })); return; }
