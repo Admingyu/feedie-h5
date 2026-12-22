@@ -270,3 +270,11 @@ body:has(.call-overlay:not(.call-floating)) .fullscreen-action{display:none}
 .call-floating .call-controls{gap:5px;padding-top:6px}
 .call-floating .call-controls button,.call-floating .call-play-audio{min-height:36px;padding:4px 8px;border-radius:8px;font-size:12px}
 .call-floating .call-controls .call-hangup{margin-left:auto}
+
+/* 英文日期与品牌并排排版，给窄屏的左侧操作留出空间。 */
+@container feedie (max-width:649px) {
+  .feedie[lang="en"] .home-header { padding-left:14px }
+  .feedie[lang="en"] .brand { position:static; transform:none; text-align:left }
+  .feedie[lang="en"] .today { position:static }
+}
+.feedie[lang="en"] .auth-content .password-field input { padding-right:106px }

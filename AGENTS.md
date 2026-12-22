@@ -2,6 +2,7 @@
 
 ## Feedie design decisions
 
+- Feedie follows the first supported browser language (Chinese or English) by default and uses English when neither is preferred. Settings offers a browser-local language override and a system default option.
 - Use Cloudflare RealtimeKit for same-account, cross-device video calls. Keep device presence separate from joining a meeting, and deactivate the meeting when the call ends. Calls require manual acceptance by default. A browser can opt into auto-answer in Settings, which shows the call in a nonmodal floating window on the current page. Save that preference locally so it does not enable auto-answer on other devices.
 - Group Settings and Records as adjacent operation controls at the upper-left edge of the home screen, with Settings above Records. Settings is a home-level destination and returns to Home; do not nest it inside History.
 

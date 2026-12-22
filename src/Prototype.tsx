@@ -1,3 +1,4 @@
+import { LanguageProvider, useLanguage, type Translate, type LanguagePreference } from "./language";
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type TouchEvent } from "react";
 import { ArrowRightIcon, ChevronLeftIcon, GearIcon, HamburgerMenuIcon, PlusIcon, VideoIcon } from "@radix-ui/react-icons";
 import type { RTKParticipant, RTKSelf } from "@cloudflare/realtimekit";
@@ -12,6 +13,8 @@ import "./prototype.css";
 type Entry = { id: string; at: string; ml: number };
 type Theme = "auto" | "light" | "dark";
 type Prefs = { ml: number; birthDate?: string; interval: number; advance: number; sleep: number; theme: Theme; keepAwake: boolean };
+/** 备份导入结果保存原始值，切换语言时重新格式化。 */
+type ImportResult = { error: string } | { added: number; skipped: number; signedIn: boolean };
 type Draft = { id?: string; day: string; hour: number; minute: number; ml: number };
 const defaults: Prefs = { ml: 120, birthDate: "", interval: 180, advance: 30, sleep: 60, theme: "dark", keepAwake: false };
 // 自动接听会开启本机音视频，因此开关独立于账号同步和备份。
@@ -20,7 +23,11 @@ const demo = new URLSearchParams(location.search).get("demo") === "1";
 const getSaved = <T,>(key: string, fallback: T): T => { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) as T : fallback; } catch { return fallback; } };
 const dayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
 const hhmm = (date: Date) => `${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}`;
-const spanText = (mins: number) => { const n = Math.max(0, Math.floor(mins)); return n >= 60 ? `${Math.floor(n/60)}小时${n%60}分` : `${n}分钟`; };
+/** 显示喂养间隔，保持数值和提醒计算共用同一单位。 */
+const spanText = (mins: number, t: Translate) => {
+  const n = Math.max(0, Math.floor(mins));
+  return n >= 60 ? t("{hours}小时{minutes}分", { hours: Math.floor(n / 60), minutes: n % 60 }) : t("{minutes}分钟", { minutes: n });
+};
 const seed = (): Entry[] => demo ? [{ id:"sample", at:new Date(Date.now()-155*60_000).toISOString(), ml:120 }] : getSaved<Entry[]>("feedie.entries", []);
 const MIN_FEED_ML = 10;
 const FEED_ML_STEP = 10;
@@ -50,28 +57,31 @@ const feedMlFromPercent = (percent: number, max: number) => {
 };
 
 function Stepper({ value, change, label, step=10, min=0, max=400, unit="mL" }: { value:number; change:(v:number)=>void; label:string; step?:number; min?:number; max?:number; unit?:string }) {
-  return <div className="f-stepper" aria-label={label}><button type="button" aria-label={`${label}减少`} disabled={value<=min} onClick={()=>change(Math.max(min,value-step))}>−</button><strong>{value}<small>{unit}</small></strong><button type="button" aria-label={`${label}增加`} disabled={value>=max} onClick={()=>change(Math.min(max,value+step))}>＋</button></div>;
+  const { t } = useLanguage();
+  return <div className="f-stepper" aria-label={label}><button type="button" aria-label={t("{label}减少", { label })} disabled={value<=min} onClick={()=>change(Math.max(min,value-step))}>−</button><strong>{value}<small>{unit}</small></strong><button type="button" aria-label={t("{label}增加", { label })} disabled={value>=max} onClick={()=>change(Math.min(max,value+step))}>＋</button></div>;
 }
 
 function AmountSlider({ value, max, change, complete }: { value:number; max:number; change:(value:number)=>void; complete:()=>void }) {
+  const { t } = useLanguage();
   const percentage = max === MIN_FEED_ML ? 0 : ((value - MIN_FEED_ML) / (max - MIN_FEED_ML)) * 100;
   const steps = Math.max(1, (max - MIN_FEED_ML) / FEED_ML_STEP);
   return <div className="amount-control">
-    <div className="amount-readout"><div className="amount-value"><span className="caption">本次喂养量</span><strong>{value}<small>mL</small></strong></div><SlideRecord complete={complete}/></div>
+    <div className="amount-readout"><div className="amount-value"><span className="caption">{t("本次喂养量")}</span><strong>{value}<small>mL</small></strong></div><SlideRecord complete={complete}/></div>
     <div className="amount-range" data-scroll-drag="ignore" style={{"--amount-step-width":`${100/steps}%`} as React.CSSProperties}>
       <span className="amount-track" aria-hidden="true"><span className="amount-fill" style={{width:`${percentage}%`}}/></span><span className="amount-ticks" aria-hidden="true"/>
-      <input type="range" min={MIN_FEED_ML} max={max} step={FEED_ML_STEP} value={value} aria-label="本次喂养奶量" aria-valuetext={`${value} 毫升`} onChange={event=>{
+      <input type="range" min={MIN_FEED_ML} max={max} step={FEED_ML_STEP} value={value} aria-label={t("本次喂养奶量")} aria-valuetext={`${value} mL`} onChange={event=>{
         const raw = Number(event.currentTarget.value);
         const percent = max === MIN_FEED_ML ? 0 : (raw - MIN_FEED_ML) / (max - MIN_FEED_ML);
         change(feedMlFromPercent(percent, max));
       }}/>
     </div>
     <div className="amount-scale" aria-hidden="true"><span>{MIN_FEED_ML} mL</span><span>{max} mL</span></div>
-    <small className="amount-guidance">月龄参考上限 {max} mL · 每次喂量可有差异</small>
+    <small className="amount-guidance">{t("月龄参考上限 {max} mL · 每次喂量可有差异", { max })}</small>
   </div>;
 }
 
 function SlideRecord({ complete }: { complete:()=>void }) {
+  const { t } = useLanguage();
   const track = useRef<HTMLDivElement>(null);
   const progressValue = useRef(0);
   const active = useRef(false);
@@ -87,7 +97,7 @@ function SlideRecord({ complete }: { complete:()=>void }) {
     return()=>{window.removeEventListener("pointermove",onMove);window.removeEventListener("pointerup",onUp);window.removeEventListener("pointercancel",onUp);};
   });
   const start = (e:PointerEvent<HTMLButtonElement>) => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); active.current=true; progressValue.current=0; setProgress(0); };
-  return <div ref={track} className="f-slide" style={{"--p":progress} as React.CSSProperties} data-scroll-drag="ignore" data-testid="record-slider"><button type="button" className="f-slide-thumb" aria-label="向右滑动完成本次喂养，按回车也可记录" onPointerDown={start} onPointerMove={e=>active.current&&move(e.clientX)} onPointerUp={finish} onPointerCancel={finish} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();complete();}}}><ArrowRightIcon /></button><span>滑动完成本次喂养</span><b aria-hidden="true">›››</b></div>;
+  return <div ref={track} className="f-slide" style={{"--p":progress} as React.CSSProperties} data-scroll-drag="ignore" data-testid="record-slider"><button type="button" className="f-slide-thumb" aria-label={t("向右滑动完成本次喂养，按回车也可记录")} onPointerDown={start} onPointerMove={e=>active.current&&move(e.clientX)} onPointerUp={finish} onPointerCancel={finish} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();complete();}}}><ArrowRightIcon /></button><span>{t("滑动完成本次喂养")}</span><b aria-hidden="true">›››</b></div>;
 }
 
 // 预览使用模拟键盘，独立 H5 使用设备原生键盘。
@@ -98,6 +108,7 @@ function PreviewInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
 
 // 登录和注册共用表单，认证成功后由调用方启动同步。
 function AuthDialog({preview, close, complete, hideKeyboard=()=>{}}: {preview:boolean; close:()=>void; complete:(user:{id:string;email:string})=>void; hideKeyboard?:()=>void}) {
+  const { t, message } = useLanguage();
   const [register,setRegister]=useState(false);
   const [email,setEmail]=useState("");
   const [password,setPassword]=useState("");
@@ -106,9 +117,9 @@ function AuthDialog({preview, close, complete, hideKeyboard=()=>{}}: {preview:bo
   const [busy,setBusy]=useState(false);
   const Input = preview ? PreviewInput : "input";
   const submit=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError("");try{const user=await request<{id:string;email:string}>(register?"/api/register":"/api/login","POST",{email,password});hideKeyboard();complete(user);}catch(e){setError(e instanceof Error?e.message:"连接失败");}finally{setBusy(false);}};
-  const content=<div className="auth-content"><p>登录后同步喂养记录和设置，并与其他设备视频通话。</p><form onSubmit={submit}><label>邮箱<Input type="email" required autoComplete="email" value={email} onChange={event=>setEmail(event.currentTarget.value)}/></label><div className="password-group"><label htmlFor="auth-password">密码</label><div className="password-field"><Input id="auth-password" type={showPassword?"text":"password"} required minLength={8} maxLength={128} autoComplete={register?"new-password":"current-password"} value={password} onChange={event=>setPassword(event.currentTarget.value)}/><button type="button" aria-label={showPassword?"隐藏密码":"显示密码"} onPointerDown={event=>event.preventDefault()} onClick={()=>setShowPassword(visible=>!visible)}>{showPassword?"隐藏":"显示"}</button></div></div>{error&&<p className="auth-error" role="alert">{error}</p>}<button className="save" disabled={busy} type="submit">{busy?"请稍候…":register?"注册并同步":"登录并同步"}</button></form><button className="auth-switch" type="button" onClick={()=>{hideKeyboard();setShowPassword(false);setRegister(!register);setError("");}}>{register?"已有账号？登录":"没有账号？注册"}</button></div>;
-  if(preview)return <BottomSheet open onOpenChange={open=>{if(!open){hideKeyboard();close();}}} title={register?"创建账号":"登录以同步"}>{content}</BottomSheet>;
-  return <div className="confirm-overlay auth-overlay"><section role="dialog" aria-modal="true" aria-label={register?"注册账号":"登录账号"}><header><h2>{register?"创建账号":"登录以同步"}</h2><button type="button" aria-label="关闭" onClick={close}>×</button></header>{content}</section></div>;
+  const content=<div className="auth-content"><p>{t("登录后同步喂养记录和设置，并与其他设备视频通话。")}</p><form onSubmit={submit}><label>{t("邮箱")}<Input type="email" required autoComplete="email" value={email} onChange={event=>setEmail(event.currentTarget.value)}/></label><div className="password-group"><label htmlFor="auth-password">{t("密码")}</label><div className="password-field"><Input id="auth-password" type={showPassword?"text":"password"} required minLength={8} maxLength={128} autoComplete={register?"new-password":"current-password"} value={password} onChange={event=>setPassword(event.currentTarget.value)}/><button type="button" aria-label={showPassword?t("隐藏密码"):t("显示密码")} onPointerDown={event=>event.preventDefault()} onClick={()=>setShowPassword(visible=>!visible)}>{showPassword?t("隐藏"):t("显示密码")}</button></div></div>{error&&<p className="auth-error" role="alert">{message(error)}</p>}<button className="save" disabled={busy} type="submit">{busy?t("请稍候…"):register?t("注册并同步"):t("登录并同步")}</button></form><button className="auth-switch" type="button" onClick={()=>{hideKeyboard();setShowPassword(false);setRegister(!register);setError("");}}>{register?t("已有账号？登录"):t("没有账号？注册")}</button></div>;
+  if(preview)return <BottomSheet open onOpenChange={open=>{if(!open){hideKeyboard();close();}}} title={register?t("创建账号"):t("登录以同步")}>{content}</BottomSheet>;
+  return <div className="confirm-overlay auth-overlay"><section role="dialog" aria-modal="true" aria-label={register?t("注册账号"):t("登录账号")}><header><h2>{register?t("创建账号"):t("登录以同步")}</h2><button type="button" aria-label={t("关闭弹窗")} onClick={close}>×</button></header>{content}</section></div>;
 }
 
 // 手机预览关闭弹层时同步收起模拟键盘。
@@ -119,6 +130,7 @@ function PreviewAuthDialog(props:{close:()=>void;complete:(user:{id:string;email
 
 /** 显示单个参与者的视频与远端音频；播放受浏览器限制时提供明确的手动开启入口。 */
 function CallMedia({participant, local=false}: {participant:RTKParticipant|RTKSelf;local?:boolean}) {
+  const { t, message } = useLanguage();
   const videoRef=useRef<HTMLVideoElement>(null);
   const audioRef=useRef<HTMLAudioElement>(null);
   const [blocked,setBlocked]=useState(false);
@@ -143,17 +155,18 @@ function CallMedia({participant, local=false}: {participant:RTKParticipant|RTKSe
   /** 用户点击恢复声音播放，使 Safari/Chrome 的自动播放限制可见且可处理。 */
   const playAudio=async()=>{try{await audioRef.current?.play();setBlocked(false);setPlayError("");}catch{setPlayError("无法播放声音，请检查浏览器和设备音量");}};
   return <div className={`call-media${local?" call-local":""}`}>
-    <video ref={videoRef} autoPlay muted playsInline aria-label={local?"本机视频":"对方视频"} style={{opacity:videoEnabled?1:0}}/>
-    {!videoEnabled&&<div className="call-camera-off"><VideoIcon/><span>{local?"摄像头已关闭":"等待对方画面"}</span></div>}
+    <video ref={videoRef} autoPlay muted playsInline aria-label={local?t("本机视频"):t("对方视频")} style={{opacity:videoEnabled?1:0}}/>
+    {!videoEnabled&&<div className="call-camera-off"><VideoIcon/><span>{local?t("摄像头已关闭"):t("等待对方画面")}</span></div>}
     {!local&&<audio ref={audioRef} autoPlay/>}
-    <span className="call-media-label">{local?"我":participant.name}{!audioEnabled&&" · 已静音"}</span>
-    {blocked&&<button className="call-play-audio" type="button" onClick={()=>void playAudio()}>轻触开启声音</button>}
-    {playError&&<p className="call-play-error" role="alert">{playError}</p>}
+    <span className="call-media-label">{local?t("我"):participant.name}{!audioEnabled&&t(" · 已静音")}</span>
+    {blocked&&<button className="call-play-audio" type="button" onClick={()=>void playAudio()}>{t("轻触开启声音")}</button>}
+    {playError&&<p className="call-play-error" role="alert">{message(playError)}</p>}
   </div>;
 }
 
 /** 自动接听使用非模态浮窗；手动呼叫沿用全屏通话界面。 */
 function VideoCallPanel({video}: {video:ReturnType<typeof useVideoCalls>}) {
+  const { t, message } = useLanguage();
   const [busy,setBusy]=useState(false);
   const dialogRef=useRef<HTMLElement>(null);
   const floating=video.call?.autoAnswered===true;
@@ -163,17 +176,17 @@ function VideoCallPanel({video}: {video:ReturnType<typeof useVideoCalls>}) {
   const remote=meeting?.participants.joined.toArray()[0];
   /** 避免连续点击音视频开关产生竞态；失败信息由 hook 展示。 */
   const toggle=async(kind:"audio"|"video")=>{setBusy(true);try{await video.toggle(kind);}finally{setBusy(false);}};
-  return <section ref={dialogRef} tabIndex={floating?undefined:-1} className={`call-overlay${floating?" call-floating":""}`} role="dialog" aria-modal={!floating} aria-label="视频通话">
-    <header className="call-heading"><span>{floating?"自动接听":"视频通话"}</span><strong>{call.peer}</strong><small role="status">{call.phase==="incoming"?"邀请你进行视频通话":call.phase==="calling"?"正在呼叫…":call.phase==="connecting"?(floating?"正在连接…":"正在连接，请允许摄像头和麦克风访问…"):"通话中"}</small></header>
+  return <section ref={dialogRef} tabIndex={floating?undefined:-1} className={`call-overlay${floating?" call-floating":""}`} role="dialog" aria-modal={!floating} aria-label={t("视频通话")}>
+    <header className="call-heading"><span>{floating?t("自动接听"):t("视频通话")}</span><strong>{call.peer}</strong><small role="status">{call.phase==="incoming"?t("邀请你进行视频通话"):call.phase==="calling"?t("正在呼叫…"):call.phase==="connecting"?(floating?t("正在连接…"):t("正在连接，请允许摄像头和麦克风访问…")):t("通话中")}</small></header>
     <div className="call-stage">
-      {remote?<CallMedia participant={remote}/>:<div className="call-waiting"><VideoIcon/><p>{call.phase==="incoming"?"接听后开启摄像头和麦克风":call.phase==="active"?"等待对方进入通话":"让陪伴近一点"}</p></div>}
+      {remote?<CallMedia participant={remote}/>:<div className="call-waiting"><VideoIcon/><p>{call.phase==="incoming"?t("接听后开启摄像头和麦克风"):call.phase==="active"?t("等待对方进入通话"):t("让陪伴近一点")}</p></div>}
       {meeting&&<CallMedia participant={meeting.self} local/>}
     </div>
-    {video.error&&<p className="call-error" role="alert">{video.error}</p>}
+    {video.error&&<p className="call-error" role="alert">{message(video.error)}</p>}
     <footer className="call-controls">
-      {call.phase==="incoming"&&<button type="button" className="call-accept" onClick={()=>video.accept()}>接听</button>}
-      {call.phase==="active"&&meeting&&<><button type="button" disabled={busy} aria-pressed={!meeting.self.audioEnabled} onClick={()=>void toggle("audio")}>{meeting.self.audioEnabled?"静音":"取消静音"}</button><button type="button" disabled={busy} aria-pressed={!meeting.self.videoEnabled} onClick={()=>void toggle("video")}>{meeting.self.videoEnabled?"关闭摄像头":"开启摄像头"}</button></>}
-      <button type="button" className="call-hangup" disabled={call.id==="pending"} onClick={video.end}>{call.phase==="incoming"?"拒绝":call.phase==="calling"?"取消呼叫":"挂断"}</button>
+      {call.phase==="incoming"&&<button type="button" className="call-accept" onClick={()=>video.accept()}>{t("接听")}</button>}
+      {call.phase==="active"&&meeting&&<><button type="button" disabled={busy} aria-pressed={!meeting.self.audioEnabled} onClick={()=>void toggle("audio")}>{meeting.self.audioEnabled?t("静音"):t("取消静音")}</button><button type="button" disabled={busy} aria-pressed={!meeting.self.videoEnabled} onClick={()=>void toggle("video")}>{meeting.self.videoEnabled?t("关闭摄像头"):t("开启摄像头")}</button></>}
+      <button type="button" className="call-hangup" disabled={call.id==="pending"} onClick={video.end}>{call.phase==="incoming"?t("拒绝"):call.phase==="calling"?t("取消呼叫"):t("挂断")}</button>
     </footer>
   </section>;
 }
@@ -189,6 +202,7 @@ function PreviewVideoCallPanel({video,dark}: {video:ReturnType<typeof useVideoCa
 
 // 喂养数据和偏好通过本机快照同步，离线时仍可正常记录。
 export function FeedieApp({preview=false,hideKeyboard}: {preview?:boolean;hideKeyboard?:()=>void}) {
+  const { t, message, locale, preference, changeLanguage } = useLanguage();
   const [prefs,setPrefs]=useState<Prefs>(()=>demo?{...defaults,theme:"dark"}:{...defaults,...getSaved("feedie.prefs",{})});
   const [entries,setEntries]=useState<Entry[]>(seed);
   const [user,setUser]=useState<{id:string;email:string}|null>(null);
@@ -200,7 +214,7 @@ export function FeedieApp({preview=false,hideKeyboard}: {preview?:boolean;hideKe
   const [syncBusy,setSyncBusy]=useState(false);
   const [syncMessage,setSyncMessage]=useState("");
   const [importBusy,setImportBusy]=useState(false);
-  const [importMessage,setImportMessage]=useState("");
+  const [importMessage,setImportMessage]=useState<ImportResult | null>(null);
   const scheduleSyncRef=useRef<()=>void>(()=>{});
   const syncNowRef=useRef<()=>void>(()=>{});
   const dataRef=useRef({entries,prefs});
@@ -360,7 +374,7 @@ export function FeedieApp({preview=false,hideKeyboard}: {preview?:boolean;hideKe
   const remaining=due?Math.ceil((+due-+now)/60000):null;
   const ratio=Math.min(1,elapsed/prefs.interval);
   const dark=prefs.theme==="dark"||(prefs.theme==="auto"&&(now.getHours()<7||now.getHours()>=19));
-  const dueCopy=remaining===null?"完成第一笔记录，开始计时":remaining<=0?`已到提醒时间 · ${spanText(-remaining)}`:`还有 ${remaining} 分钟`;
+  const dueCopy=remaining===null?t("完成第一笔记录，开始计时"):remaining<=0?t("已到提醒时间 · {duration}", { duration: spanText(-remaining, t) }):t("还有 {minutes} 分钟", { minutes: remaining });
   const changePref=<K extends keyof Prefs>(key:K,value:Prefs[K])=>setPrefs(p=>({...p,[key]:value}));
   /** 当前浏览器独立保存自动接听。保存失败时保留原状态并提示。 */
   const toggleAutoAnswer=()=>{
@@ -380,7 +394,7 @@ export function FeedieApp({preview=false,hideKeyboard}: {preview?:boolean;hideKe
     const file=input.files?.[0];
     input.value="";
     if(!file)return;
-    setImportBusy(true);setImportMessage("");
+    setImportBusy(true);setImportMessage(null);
     try {
       const imported=parseRecords(await file.text());
       const existing=dataRef.current.entries;
@@ -393,8 +407,10 @@ export function FeedieApp({preview=false,hideKeyboard}: {preview?:boolean;hideKe
       snapshotRef.current=snapshot;
       storeSnapshot(snapshot);
       setEntries([...existing,...additions]);
-      setImportMessage(`已导入 ${additions.length} 条，跳过 ${imported.length-additions.length} 条已有记录。${user?"将自动同步。":"登录后可自动同步。"}`);
-    } catch(error) {setImportMessage(error instanceof Error?error.message:"读取文件失败");}
+      setImportMessage({ added: additions.length, skipped: imported.length - additions.length, signedIn: Boolean(user) });
+    } catch(error) {
+      setImportMessage({ error: error instanceof Error ? error.message : "读取文件失败" });
+    }
     finally {setImportBusy(false);}
   };
   const exportEntries=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,entries:sorted,prefs},null,2)],{type:"application/json"}));const link=document.createElement("a");link.href=url;link.download=`feedie-${dayKey(new Date())}.json`;link.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);};
@@ -408,72 +424,87 @@ export function FeedieApp({preview=false,hideKeyboard}: {preview?:boolean;hideKe
     setMl(current=>clampFeedMl(current,nextMax));
   };
   if(draft&&!dateOptions.includes(draft.day))dateOptions.push(draft.day);
-  return <div className={`feedie ${dark?"dark":"light"}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} data-testid="feedie-app">
-    {page==="home"&&<main inert={modalCall} className="home" aria-label="喂养状态"><nav className="home-actions" aria-label="常用操作"><button type="button" className="home-action edge-settings" onClick={()=>setPage("settings")} aria-label="打开设置"><GearIcon/><span>设置</span></button><button type="button" className="home-action edge-history" onClick={()=>setPage("history")} aria-label="查看喂养记录"><HamburgerMenuIcon/><span>记录</span></button><button type="button" className="home-action edge-video" aria-label="打开视频通话" onClick={()=>{hideKeyboard?.();setPage("calls");}}><VideoIcon/><span>视频</span></button></nav><section className="home-left"><header className="home-header"><div className="brand">Quiet Gauge<small>记住每一次温柔的守护</small></div><div className="today"><span>{dayKey(now)} · {["星期日","星期一","星期二","星期三","星期四","星期五","星期六"][now.getDay()]}</span><strong>今日 {todayTotal} mL</strong>{(user||syncMessage)&&<small className="sync-indicator">{syncBusy?"同步中":syncMessage==="已同步"?"已同步":syncMessage.includes("离线")?"离线 · 待同步":syncMessage.includes("等待")?"等待同步":syncMessage?"同步待处理":"准备同步"}</small>}</div></header><div className="clock"><time dateTime={now.toISOString()}>{hhmm(now)}</time></div><div className="last-landscape"><span>上次喂养</span><strong>{last?`${hhmm(last)} · ${latest.ml} mL`:"尚无记录"}</strong></div></section><section className="home-right"><div className="interval"><span className="caption">已间隔</span><strong className="elapsed">{last?spanText(elapsed):"尚未开始"}</strong><span className={`due ${remaining!==null&&remaining<=prefs.advance?"alert":""}`} aria-live="polite">{dueCopy}</span><div className="timeline-labels"><span>上次喂养<strong>{last?hhmm(last):"—"}</strong></span><span>下次喂养<strong>{due?hhmm(due):"—"}</strong></span></div><div className="progress" role="progressbar" aria-label="喂养提醒进度" aria-valuenow={Math.round(ratio*100)} aria-valuemin={0} aria-valuemax={100}><span style={{width:`${ratio*100}%`}}/><i style={{left:`${ratio*100}%`}}/></div><div className="scale"><span>0</span><span>{spanText(prefs.interval)}</span></div><div className="last-portrait"><span>上次喂养</span><strong>{last?`${hhmm(last)} · ${latest.ml} mL`:"尚无记录"}</strong></div></div><div className="entry"><div className="entry-amount"><AmountSlider value={currentFeedMl} max={sliderMax} change={setMl} complete={saveNow}/></div></div></section></main>}
-    {page==="history"&&<main inert={modalCall} className="inner history" aria-label="喂养记录"><header className="inner-header"><button type="button" aria-label="返回主页" onClick={()=>setPage("home")}><ChevronLeftIcon/></button><h1>喂养记录</h1><span/></header><div className="history-body"><div className="history-top"><strong>{sorted.length}</strong><span>条记录</span><button type="button" onClick={()=>openDraft()}><PlusIcon/> 补录</button></div>{sorted.length?<div className="record-list">{sorted.map((item,index)=>{const date=new Date(item.at),key=dayKey(date),prev=sorted[index-1];return <div key={item.id}>{(!prev||dayKey(new Date(prev.at))!==key)&&<h2><span>{key}</span><strong>合计 {dailyTotals.get(key)??0} mL</strong></h2>}<button type="button" className="record-row" onClick={()=>openDraft(item)}><time>{hhmm(date)}</time><span>{item.ml} mL</span><b>›</b></button></div>;})}</div>:<div className="empty"><strong>还没有喂养记录</strong><span>可在主屏滑动记录，或点「补录」。</span></div>}</div></main>}
-    {page==="settings"&&<main inert={modalCall} className="inner settings" aria-label="设置"><header className="inner-header"><button type="button" aria-label="返回主页" onClick={()=>setPage("home")}><ChevronLeftIcon/></button><h1>设置</h1><span/></header><div className="settings-body"><section><h2>喂养</h2><label className="setting-row"><div><strong>宝宝出生日期</strong><small>用于计算主屏月龄参考上限</small></div><input className="date-setting" type="date" aria-label="宝宝出生日期" max={todayKey} value={isDateKey(prefs.birthDate)&&prefs.birthDate<=todayKey?prefs.birthDate:""} onChange={event=>changeBirthDate(event.currentTarget.value)}/></label><div className="setting-row"><div><strong>默认奶量</strong><small>记录前可临时调整</small></div><Stepper value={prefs.ml} change={v=>changePref("ml",v)} min={10} label="默认奶量"/></div><div className="setting-row"><div><strong>提醒间隔</strong><small>从上次喂养时间开始</small></div><Stepper value={prefs.interval} change={v=>changePref("interval",v)} min={30} max={360} step={15} unit="分" label="提醒间隔"/></div><div className="setting-row"><div><strong>提前提示</strong></div><select aria-label="提前提示" value={prefs.advance} onChange={e=>changePref("advance",Number(e.target.value))}><option value={0}>不提前</option><option value={10}>10 分钟</option><option value={15}>15 分钟</option><option value={30}>30 分钟</option></select></div></section><section><h2>显示</h2><div className="theme-setting"><strong>主题模式</strong><small>自动按本地时间 07:00–19:00 切换</small><div className="segmented" role="group" aria-label="主题模式">{(["auto","light","dark"] as const).map(value=><button key={value} type="button" aria-pressed={prefs.theme===value} onClick={()=>changePref("theme",value)}>{value==="auto"?"自动":value==="light"?"亮色":"暗色"}</button>)}</div></div><div className="setting-row"><div><strong>睡眠模式</strong><small>无操作后仅显示时间</small></div><select aria-label="屏幕超时" value={prefs.sleep} onChange={e=>changePref("sleep",Number(e.target.value))}><option value={0}>关闭</option><option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={120}>2 分钟</option><option value={300}>5 分钟</option></select></div><div className="setting-row"><div><strong>保持屏幕常亮</strong><small>页面打开时尝试阻止系统锁屏</small></div><button type="button" className="switch" role="switch" aria-checked={prefs.keepAwake} onClick={()=>changePref("keepAwake",!prefs.keepAwake)}><span/></button></div></section>
+  return <div lang={locale} className={`feedie ${dark?"dark":"light"}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} data-testid="feedie-app">
+    {page==="home"&&<main inert={modalCall} className="home" aria-label={t("喂养状态")}><nav className="home-actions" aria-label={t("常用操作")}><button type="button" className="home-action edge-settings" onClick={()=>setPage("settings")} aria-label={t("打开设置")}><GearIcon/><span>{t("设置")}</span></button><button type="button" className="home-action edge-history" onClick={()=>setPage("history")} aria-label={t("查看喂养记录")}><HamburgerMenuIcon/><span>{t("记录")}</span></button><button type="button" className="home-action edge-video" aria-label={t("打开视频通话")} onClick={()=>{hideKeyboard?.();setPage("calls");}}><VideoIcon/><span>{t("视频")}</span></button></nav><section className="home-left"><header className="home-header"><div className="brand">Quiet Gauge<small>{t("记住每一次温柔的守护")}</small></div><div className="today"><span>{dayKey(now)} · {now.toLocaleDateString(locale, { weekday: "long" })}</span><strong>{t("今日 {amount} mL", { amount: todayTotal })}</strong>{(user||syncMessage)&&<small className="sync-indicator">{syncBusy?t("同步中"):syncMessage==="已同步"?t("已同步"):syncMessage.includes("离线")?t("离线 · 待同步"):syncMessage.includes("等待")?t("等待同步"):syncMessage?t("同步待处理"):t("准备同步")}</small>}</div></header><div className="clock"><time dateTime={now.toISOString()}>{hhmm(now)}</time></div><div className="last-landscape"><span>{t("上次喂养")}</span><strong>{last?`${hhmm(last)} · ${latest.ml} mL`:t("尚无记录")}</strong></div></section><section className="home-right"><div className="interval"><span className="caption">{t("已间隔")}</span><strong className="elapsed">{last?spanText(elapsed, t):t("尚未开始")}</strong><span className={`due ${remaining!==null&&remaining<=prefs.advance?"alert":""}`} aria-live="polite">{dueCopy}</span><div className="timeline-labels"><span>{t("上次喂养")}<strong>{last?hhmm(last):"—"}</strong></span><span>{t("下次喂养")}<strong>{due?hhmm(due):"—"}</strong></span></div><div className="progress" role="progressbar" aria-label={t("喂养提醒进度")} aria-valuenow={Math.round(ratio*100)} aria-valuemin={0} aria-valuemax={100}><span style={{width:`${ratio*100}%`}}/><i style={{left:`${ratio*100}%`}}/></div><div className="scale"><span>0</span><span>{spanText(prefs.interval, t)}</span></div><div className="last-portrait"><span>{t("上次喂养")}</span><strong>{last?`${hhmm(last)} · ${latest.ml} mL`:t("尚无记录")}</strong></div></div><div className="entry"><div className="entry-amount"><AmountSlider value={currentFeedMl} max={sliderMax} change={setMl} complete={saveNow}/></div></div></section></main>}
+    {page==="history"&&<main inert={modalCall} className="inner history" aria-label={t("喂养记录")}><header className="inner-header"><button type="button" aria-label={t("返回主页")} onClick={()=>setPage("home")}><ChevronLeftIcon/></button><h1>{t("喂养记录")}</h1><span/></header><div className="history-body"><div className="history-top"><strong>{sorted.length}</strong><span>{t("条记录")}</span><button type="button" onClick={()=>openDraft()}><PlusIcon/>{t("补录")}</button></div>{sorted.length?<div className="record-list">{sorted.map((item,index)=>{const date=new Date(item.at),key=dayKey(date),prev=sorted[index-1];return <div key={item.id}>{(!prev||dayKey(new Date(prev.at))!==key)&&<h2><span>{key}</span><strong>{t("合计 {amount} mL", { amount: dailyTotals.get(key) ?? 0 })}</strong></h2>}<button type="button" className="record-row" onClick={()=>openDraft(item)}><time>{hhmm(date)}</time><span>{item.ml} mL</span><b>›</b></button></div>;})}</div>:<div className="empty"><strong>{t("还没有喂养记录")}</strong><span>{t("可在主屏滑动记录，或点「补录」。")}</span></div>}</div></main>}
+    {page==="settings"&&<main inert={modalCall} className="inner settings" aria-label={t("设置")}><header className="inner-header"><button type="button" aria-label={t("返回主页")} onClick={()=>setPage("home")}><ChevronLeftIcon/></button><h1>{t("设置")}</h1><span/></header><div className="settings-body"><section><h2>{t("喂养")}</h2><label className="setting-row"><div><strong>{t("宝宝出生日期")}</strong><small>{t("用于计算主屏月龄参考上限")}</small></div><input className="date-setting" type="date" aria-label={t("宝宝出生日期")} max={todayKey} value={isDateKey(prefs.birthDate)&&prefs.birthDate<=todayKey?prefs.birthDate:""} onChange={event=>changeBirthDate(event.currentTarget.value)}/></label><div className="setting-row"><div><strong>{t("默认奶量")}</strong><small>{t("记录前可临时调整")}</small></div><Stepper value={prefs.ml} change={v=>changePref("ml",v)} min={10} label={t("默认奶量")}/></div><div className="setting-row"><div><strong>{t("提醒间隔")}</strong><small>{t("从上次喂养时间开始")}</small></div><Stepper value={prefs.interval} change={v=>changePref("interval",v)} min={30} max={360} step={15} unit={t("分")} label={t("提醒间隔")}/></div><div className="setting-row"><div><strong>{t("提前提示")}</strong></div><select aria-label={t("提前提示")} value={prefs.advance} onChange={e=>changePref("advance",Number(e.target.value))}><option value={0}>{t("不提前")}</option><option value={10}>{t("10 分钟")}</option><option value={15}>{t("15 分钟")}</option><option value={30}>{t("30 分钟")}</option></select></div></section><section><h2>{t("显示")}</h2>
+        <label className="setting-row">
+          <strong>{t("语言")}</strong>
+          <select value={preference} onChange={event => {
+            if (!changeLanguage(event.currentTarget.value as LanguagePreference)) {
+              setToast("无法保存语言设置，请检查浏览器存储权限");
+            }
+          }}>
+            <option value="auto">{t("跟随系统")}</option>
+            <option value="zh-CN" lang="zh-CN">中文</option>
+            <option value="en" lang="en">English</option>
+          </select>
+        </label>
+        <div className="theme-setting"><strong>{t("主题模式")}</strong><small>{t("自动按本地时间 07:00–19:00 切换")}</small><div className="segmented" role="group" aria-label={t("主题模式")}>{(["auto","light","dark"] as const).map(value=><button key={value} type="button" aria-pressed={prefs.theme===value} onClick={()=>changePref("theme",value)}>{value==="auto"?t("自动"):value==="light"?t("亮色"):t("暗色")}</button>)}</div></div><div className="setting-row"><div><strong>{t("睡眠模式")}</strong><small>{t("无操作后仅显示时间")}</small></div><select aria-label={t("屏幕超时")} value={prefs.sleep} onChange={e=>changePref("sleep",Number(e.target.value))}><option value={0}>{t("关闭")}</option><option value={30}>{t("30 秒")}</option><option value={60}>{t("1 分钟")}</option><option value={120}>{t("2 分钟")}</option><option value={300}>{t("5 分钟")}</option></select></div><div className="setting-row"><div><strong>{t("保持屏幕常亮")}</strong><small>{t("页面打开时尝试阻止系统锁屏")}</small></div><button type="button" className="switch" role="switch" aria-checked={prefs.keepAwake} onClick={()=>changePref("keepAwake",!prefs.keepAwake)}><span/></button></div></section>
       <section>
-        <h2>视频通话</h2>
+        <h2>{t("视频通话")}</h2>
         <div className="setting-row">
           <div>
-            <strong id="auto-answer-label">自动接听视频</strong>
-            <small id="auto-answer-description">本浏览器收到同账号来电时自动接听，并尝试开启摄像头和麦克风。</small>
+            <strong id="auto-answer-label">{t("自动接听视频")}</strong>
+            <small id="auto-answer-description">{t("本浏览器收到同账号来电时自动接听，并尝试开启摄像头和麦克风。")}</small>
           </div>
           <button type="button" className="switch" role="switch" aria-labelledby="auto-answer-label" aria-describedby="auto-answer-description" aria-checked={autoAnswer} disabled={demo} onClick={toggleAutoAnswer}>
             <span/>
           </button>
         </div>
       </section>
-      <section><h2>数据</h2><button className="export" type="button" disabled={syncBusy||importBusy||demo} onClick={()=>user?syncNowRef.current():setAuthOpen(true)}>{syncBusy?"正在同步…":user?"立即同步":"登录以同步"}<span>›</span></button>{user&&<><p>已登录：{user.email}</p><button className="export" type="button" onClick={async()=>{try{await request("/api/logout","POST");setUser(null);setSyncMessage("已退出登录");}catch(e){setSyncMessage(e instanceof Error?e.message:"退出失败");}}}>退出登录 <span>›</span></button></>}{syncMessage&&<p role="status">{syncMessage}</p>}<label className={`export import-action${syncBusy||importBusy||demo?" disabled":""}`}> {importBusy?"正在导入…":"导入记录 JSON"}<span aria-hidden="true">›</span><input type="file" accept=".json,application/json" disabled={syncBusy||importBusy||demo} aria-label="导入记录 JSON" onChange={importEntries}/></label>{importMessage&&<p role="status">{importMessage}</p>}<button className="export" type="button" onClick={exportEntries}>导出记录 JSON <span>›</span></button><p>记录保存在当前浏览器；登录后会自动同步到其他设备。</p></section></div></main>}
-    {page==="calls"&&<main inert={modalCall} className="inner calls-page" aria-label="通话设备">
+      <section><h2>{t("数据")}</h2><button className="export" type="button" disabled={syncBusy||importBusy||demo} onClick={()=>user?syncNowRef.current():setAuthOpen(true)}>{syncBusy?t("正在同步…"):user?t("立即同步"):t("登录以同步")}<span>›</span></button>{user&&<><p>{t("已登录：{email}", { email: user.email })}</p><button className="export" type="button" onClick={async()=>{try{await request("/api/logout","POST");setUser(null);setSyncMessage("已退出登录");}catch(e){setSyncMessage(e instanceof Error?e.message:"退出失败");}}}>{t("退出登录")}<span>›</span></button></>}{syncMessage&&<p role="status">{message(syncMessage)}</p>}<label className={`export import-action${syncBusy||importBusy||demo?" disabled":""}`}> {importBusy?t("正在导入…"):t("导入记录 JSON")}<span aria-hidden="true">›</span><input type="file" accept=".json,application/json" disabled={syncBusy||importBusy||demo} aria-label={t("导入记录 JSON")} onChange={importEntries}/></label>{importMessage&&<p role="status">{"error" in importMessage ? message(importMessage.error) : <>
+        {t("已导入 {added} 条，跳过 {skipped} 条已有记录。", { added: importMessage.added, skipped: importMessage.skipped })}{" "}{t(importMessage.signedIn ? "将自动同步。" : "登录后可自动同步。")}
+      </>}</p>}<button className="export" type="button" onClick={exportEntries}>{t("导出记录 JSON")}<span>›</span></button><p>{t("记录保存在当前浏览器；登录后会自动同步到其他设备。")}</p></section></div></main>}
+    {page==="calls"&&<main inert={modalCall} className="inner calls-page" aria-label={t("通话设备")}>
       <header className="inner-header">
-        <button type="button" aria-label="返回主页" onClick={()=>setPage("home")}><ChevronLeftIcon/></button>
-        <h1>视频通话</h1><span/>
+        <button type="button" aria-label={t("返回主页")} onClick={()=>setPage("home")}><ChevronLeftIcon/></button>
+        <h1>{t("视频通话")}</h1><span/>
       </header>
       <div className="calls-body">
         <div className="calls-intro">
-          <VideoIcon/><h2>与另一端，面对面</h2>
-          <p>在其他设备打开 Feedie，登录同一账号即可通话。</p>
+          <VideoIcon/><h2>{t("与另一端，面对面")}</h2>
+          <p>{t("在其他设备打开 Feedie，登录同一账号即可通话。")}</p>
         </div>
         {!user?<div className="calls-empty">
-          <p>{demo?"示例模式暂不支持视频通话":"登录后查看其他在线设备"}</p>
-          <button type="button" className="save" disabled={demo} onClick={()=>{hideKeyboard?.();setAuthOpen(true);}}>登录账号</button>
+          <p>{demo?t("示例模式暂不支持视频通话"):t("登录后查看其他在线设备")}</p>
+          <button type="button" className="save" disabled={demo} onClick={()=>{hideKeyboard?.();setAuthOpen(true);}}>{t("登录账号")}</button>
         </div>:<>
           <div className="call-device-current">
             <span className={`call-presence ${video.status}`}/>
             <div>
-              <strong>本机 · {video.deviceName}</strong>
-              <small>{video.status==="online"?"已连接，保持页面打开以接听":video.status==="connecting"?"正在连接…":"尚未连接"}</small>
+              <strong>{t("本机 · {name}", { name: video.deviceName })}</strong>
+              <small>{video.status==="online"?t("已连接，保持页面打开以接听"):video.status==="connecting"?t("正在连接…"):t("尚未连接")}</small>
             </div>
           </div>
           {video.error&&<div className="calls-service-error">
-            <p role="alert">{video.error}</p>
-            {video.status==="offline"&&<button type="button" onClick={video.reconnect}>重新连接</button>}
+            <p role="alert">{message(video.error)}</p>
+            {video.status==="offline"&&<button type="button" onClick={video.reconnect}>{t("重新连接")}</button>}
           </div>}
-          {video.notice&&<p className="call-notice" role="status">{video.notice}</p>}
-          <h2 className="calls-list-title">其他在线设备 <span>{video.devices.length}</span></h2>
+          {video.notice&&<p className="call-notice" role="status">{message(video.notice)}</p>}
+          <h2 className="calls-list-title">{t("其他在线设备")}<span>{video.devices.length}</span></h2>
           {video.devices.length?<ul className="call-device-list">
             {video.devices.map(device=><li key={device.id}>
-              <div><strong>{device.name}</strong><small>{device.busy?"正在通话":"在线"}</small></div>
-              <button type="button" disabled={video.status!=="online"||device.busy||Boolean(video.call)} onClick={()=>{hideKeyboard?.();video.start(device);}}>呼叫</button>
+              <div><strong>{device.name}</strong><small>{device.busy?t("正在通话"):t("在线")}</small></div>
+              <button type="button" disabled={video.status!=="online"||device.busy||Boolean(video.call)} onClick={()=>{hideKeyboard?.();video.start(device);}}>{t("呼叫")}</button>
             </li>)}
           </ul>:<div className="calls-empty">
-            <strong>暂未发现其他设备</strong>
-            <p>请确认另一台设备已登录同一账号，并保持页面在前台。</p>
+            <strong>{t("暂未发现其他设备")}</strong>
+            <p>{t("请确认另一台设备已登录同一账号，并保持页面在前台。")}</p>
           </div>}
         </>}
-        <p className="calls-hint">视频和声音将在接听后开启。手机锁屏或切到后台可能中断连接。</p>
+        <p className="calls-hint">{t("视频和声音将在接听后开启。手机锁屏或切到后台可能中断连接。")}</p>
       </div>
     </main>}
     {video.call&&(preview?<PreviewVideoCallPanel video={video} dark={dark}/>:<VideoCallPanel video={video}/>)}
     {authOpen&&(preview?<PreviewAuthDialog close={()=>setAuthOpen(false)} complete={account=>{setUser(account);setAuthOpen(false);}}/>:<AuthDialog preview={false} close={()=>setAuthOpen(false)} complete={account=>{setUser(account);setAuthOpen(false);}}/>)}
-    {sleeping&&page==="home"&&<button type="button" className="sleep" aria-label="轻触唤醒主屏" onClick={()=>setSleeping(false)}><div className="sleep-clock"><span>当前时间</span><time dateTime={now.toISOString()}>{hhmm(now)}</time></div><div className="sleep-interval"><span>距上次喂养</span><strong>{last?spanText(elapsed):"尚无记录"}</strong></div><small>轻触唤醒</small></button>}
-    {draft&&<div className="overlay" onClick={()=>setDraft(null)}><section className="editor" role="dialog" aria-modal="true" aria-label={draft.id?"修改喂养记录":"补录喂养"} onClick={e=>e.stopPropagation()}><header><h2>{draft.id?"修改记录":"补录喂养"}</h2><button type="button" aria-label="关闭" onClick={()=>setDraft(null)}>×</button></header><label className="edit-row">日期<select aria-label="日期" value={draft.day} onChange={e=>setDraft({...draft,day:e.target.value})}>{dateOptions.map(d=><option key={d} value={d}>{d}</option>)}</select></label><div className="edit-row">时间<div className="time-select"><select aria-label="小时" value={draft.hour} onChange={e=>setDraft({...draft,hour:Number(e.target.value)})}>{Array.from({length:24},(_,n)=><option key={n} value={n}>{String(n).padStart(2,"0")}</option>)}</select>:<select aria-label="分钟" value={draft.minute} onChange={e=>setDraft({...draft,minute:Number(e.target.value)})}>{Array.from({length:60},(_,n)=><option key={n} value={n}>{String(n).padStart(2,"0")}</option>)}</select></div></div><div className="edit-row">喂养奶量<Stepper value={draft.ml} change={v=>setDraft({...draft,ml:v})} label="记录奶量"/></div><button className="save" type="button" onClick={saveDraft}>保存记录</button>{draft.id&&<button className="delete" type="button" onClick={()=>setConfirmDelete(true)}>删除这条记录</button>}</section></div>}
-    {confirmDelete&&<div className="confirm-overlay"><section role="alertdialog" aria-modal="true" aria-label="确认删除记录"><h2>删除这条记录？</h2><p>提醒时间会按剩余的最新记录重新计算。</p><div><button type="button" onClick={()=>setConfirmDelete(false)}>取消</button><button type="button" onClick={deleteDraft}>删除</button></div></section></div>}
-    {toast&&<div className="toast" role="status">{toast}{undo&&<button type="button" onClick={revert}>撤销</button>}</div>}
+    {sleeping&&page==="home"&&<button type="button" className="sleep" aria-label={t("轻触唤醒主屏")} onClick={()=>setSleeping(false)}><div className="sleep-clock"><span>{t("当前时间")}</span><time dateTime={now.toISOString()}>{hhmm(now)}</time></div><div className="sleep-interval"><span>{t("距上次喂养")}</span><strong>{last?spanText(elapsed, t):t("尚无记录")}</strong></div><small>{t("轻触唤醒")}</small></button>}
+    {draft&&<div className="overlay" onClick={()=>setDraft(null)}><section className="editor" role="dialog" aria-modal="true" aria-label={draft.id?t("修改喂养记录"):t("补录喂养")} onClick={e=>e.stopPropagation()}><header><h2>{draft.id?t("修改记录"):t("补录喂养")}</h2><button type="button" aria-label={t("关闭弹窗")} onClick={()=>setDraft(null)}>×</button></header><label className="edit-row">{t("日期")}<select aria-label={t("日期")} value={draft.day} onChange={e=>setDraft({...draft,day:e.target.value})}>{dateOptions.map(d=><option key={d} value={d}>{d}</option>)}</select></label><div className="edit-row">{t("时间")}<div className="time-select"><select aria-label={t("小时")} value={draft.hour} onChange={e=>setDraft({...draft,hour:Number(e.target.value)})}>{Array.from({length:24},(_,n)=><option key={n} value={n}>{String(n).padStart(2,"0")}</option>)}</select>:<select aria-label={t("分钟")} value={draft.minute} onChange={e=>setDraft({...draft,minute:Number(e.target.value)})}>{Array.from({length:60},(_,n)=><option key={n} value={n}>{String(n).padStart(2,"0")}</option>)}</select></div></div><div className="edit-row">{t("喂养奶量")}<Stepper value={draft.ml} change={v=>setDraft({...draft,ml:v})} label={t("记录奶量")}/></div><button className="save" type="button" onClick={saveDraft}>{t("保存记录")}</button>{draft.id&&<button className="delete" type="button" onClick={()=>setConfirmDelete(true)}>{t("删除这条记录")}</button>}</section></div>}
+    {confirmDelete&&<div className="confirm-overlay"><section role="alertdialog" aria-modal="true" aria-label={t("确认删除记录")}><h2>{t("删除这条记录？")}</h2><p>{t("提醒时间会按剩余的最新记录重新计算。")}</p><div><button type="button" onClick={()=>setConfirmDelete(false)}>{t("取消")}</button><button type="button" onClick={deleteDraft}>{t("删除")}</button></div></section></div>}
+    {toast&&<div className="toast" role="status">{message(toast)}{undo&&<button type="button" onClick={revert}>{t("撤销")}</button>}</div>}
   </div>;
 }
 
 // 预览路由与来电浮层使用受保护运行时的键盘关闭接口。
-export default function Prototype(){const keyboard=useKeyboard();return <MobileScroll className="feedie-scroll"><FeedieApp preview hideKeyboard={keyboard.hide}/></MobileScroll>;}
+export default function Prototype(){const keyboard=useKeyboard();return <MobileScroll className="feedie-scroll"><LanguageProvider><FeedieApp preview hideKeyboard={keyboard.hide}/></LanguageProvider></MobileScroll>;}
 

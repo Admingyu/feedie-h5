@@ -1,3 +1,4 @@
+import { LanguageProvider, useLanguage } from "./language";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { FeedieApp } from "./Prototype";
@@ -20,6 +21,7 @@ function isIOS() {
 }
 
 function H5App() {
+  const { t } = useLanguage();
   const [fullscreen, setFullscreen] = useState(() => isFullscreen() || isStandaloneDisplay());
   const [showFullscreenHelp, setShowFullscreenHelp] = useState(false);
 
@@ -59,19 +61,19 @@ function H5App() {
 
   return <>
     <FeedieApp />
-    {!fullscreen && <button className="fullscreen-action" type="button" onClick={enterFullscreen} aria-label="进入全屏显示">
-      <span aria-hidden="true">⛶</span>进入全屏
+    {!fullscreen && <button className="fullscreen-action" type="button" onClick={enterFullscreen} aria-label={t("进入全屏显示")}>
+      <span aria-hidden="true">⛶</span>{t("进入全屏")}
     </button>}
     {showFullscreenHelp && <div className="fullscreen-help-backdrop" role="presentation" onClick={() => setShowFullscreenHelp(false)}>
       <section className="fullscreen-help" role="dialog" aria-modal="true" aria-labelledby="fullscreen-help-title" onClick={event => event.stopPropagation()}>
-        <h2 id="fullscreen-help-title">此浏览器不支持网页全屏</h2>
+        <h2 id="fullscreen-help-title">{t("此浏览器不支持网页全屏")}</h2>
         {isIOS()
-          ? <p>在 Safari 点“分享”，选择“添加到主屏幕”，然后从主屏幕图标打开 Feedie，即可隐藏浏览器工具栏。</p>
-          : <p>请从浏览器菜单选择“安装应用”或“添加到主屏幕”，再从桌面图标打开。某些浏览器只允许通过此方式隐藏工具栏。</p>}
-        <button type="button" onClick={() => setShowFullscreenHelp(false)}>知道了</button>
+          ? <p>{t("在 Safari 点“分享”，选择“添加到主屏幕”，然后从主屏幕图标打开 Feedie，即可隐藏浏览器工具栏。")}</p>
+          : <p>{t("请从浏览器菜单选择“安装应用”或“添加到主屏幕”，再从桌面图标打开。某些浏览器只允许通过此方式隐藏工具栏。")}</p>}
+        <button type="button" onClick={() => setShowFullscreenHelp(false)}>{t("知道了")}</button>
       </section>
     </div>}
   </>;
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><H5App /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode><LanguageProvider><H5App /></LanguageProvider></React.StrictMode>);

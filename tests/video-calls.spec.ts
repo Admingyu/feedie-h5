@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test.use({ locale: "zh-CN" });
+
 // UI 测试隔离供应商网络和摄像头权限，只验证信令到界面的行为；真实媒体需真机联调。
 // 执行示例：node node_modules/@playwright/test/cli.js test tests/video-calls.spec.ts --workers=1
 
