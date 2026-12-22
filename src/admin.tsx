@@ -65,7 +65,7 @@ const trendRanges = [7, 30, 90];
 /** 数据清理的范围、说明和对应统计字段。 */
 const maintenanceScopes: { key: ScopeKey; label: string; detail: string; field: keyof MaintenanceCounts; unit: string }[] = [
   { key: "devices", label: "长期未回访的匿名设备", detail: "180 天未回访、无有效会话且未暂停", field: "anonymousDevices", unit: "台" },
-  { key: "sessions", label: "过期的登录会话", detail: "登录令牌已超过 30 天有效期", field: "sessions", unit: "条" },
+  { key: "sessions", label: "过期的登录会话", detail: "连续 30 天未活动的登录会话", field: "sessions", unit: "条" },
   { key: "activity", label: "旧的每日活跃明细", detail: "400 天以前，概览最多查询 90 天", field: "activityDays", unit: "行" },
   { key: "attempts", label: "旧的登录限流记录", detail: "超过 1 天的限流窗口", field: "authAttempts", unit: "条" },
 ];
